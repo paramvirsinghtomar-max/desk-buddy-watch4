@@ -38,9 +38,17 @@ $D8 = Join-Path $BuildToolsDir.FullName 'd8.bat'
 $Zipalign = Join-Path $BuildToolsDir.FullName 'zipalign.exe'
 $Apksigner = Join-Path $BuildToolsDir.FullName 'apksigner.bat'
 
-Write-Host "[1/5] Linking manifest -> unaligned APK ($($PlatformDir.Name))..."
+Write-Host "[1/5] Compiling resources + linking manifest -> unaligned APK ($($PlatformDir.Name))..."
 $Unaligned = Join-Path $Build 'unaligned.apk'
-& $Aapt2 link -I $AndroidJar --manifest (Join-Path $Root 'AndroidManifest.xml') -o $Unaligned --auto-add-overlay
+$ResDir = Join-Path $Root 'res'
+$LinkExtra = @()
+if (Test-Path $ResDir) {
+  $ResZip = Join-Path $Build 'res.zip'
+  & $Aapt2 compile --dir $ResDir -o $ResZip
+  if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
+  $LinkExtra = @($ResZip)
+}
+& $Aapt2 link -I $AndroidJar --manifest (Join-Path $Root 'AndroidManifest.xml') @LinkExtra -o $Unaligned --auto-add-overlay
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "[2/5] Compiling Java sources..."

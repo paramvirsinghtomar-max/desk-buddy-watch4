@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.demigod.watchbuddy"
-    android:versionCode="7"
-    android:versionName="5.2-rust">
+    android:versionCode="8"
+    android:versionName="5.3-rust">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
 
@@ -16,6 +16,8 @@
 
     <application
         android:label="Desk Buddy"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
         android:extractNativeLibs="true"
