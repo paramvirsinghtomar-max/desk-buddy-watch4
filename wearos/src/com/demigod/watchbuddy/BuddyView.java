@@ -117,8 +117,11 @@ public class BuddyView extends View {
         }
     };
 
-    // Anti-burn-in subtle orbital shift
+    // Anti-burn-in subtle orbital shift + gyro-fused 4-way auto-rotation (0/90/180/270 deg)
     private float orbX = 0f, orbY = 0f;
+    private volatile float targetAngle = 0f;
+    private float displayAngle = 0f;
+    private final float[] touchPt = new float[2];
 
     private final Runnable frameLoop = new Runnable() {
         @Override
@@ -163,12 +166,23 @@ public class BuddyView extends View {
                 (notifVisible ? 256 : 0) |
                 (agentWaiting ? 512 : 0);
 
+            // Smoothly ease canvas angle toward gyro-fused target orientation (snaps exact 90° at rest)
+            float rotDiff = ((targetAngle - displayAngle + 540f) % 360f) - 180f;
+            boolean rotating = Math.abs(rotDiff) > 0.4f;
+            if (rotating) {
+                displayAngle = (displayAngle + rotDiff * 0.32f + 360f) % 360f;
+            } else {
+                displayAngle = targetAngle;
+            }
+
             engine.renderFrame(tick, mood, srvSky, flags, strokeCount, timerMode, view);
             invalidate();
-            // Adaptive frame rate: 15 FPS when active (typing/music/goal/notif/timer), 4 FPS calm idle, 2 FPS sleep!
+            // Adaptive frame rate: 30 FPS during quick rotation glide, 15 FPS active, 4 FPS idle, 2 FPS sleep!
             boolean activeAnim = (view == 1) || remoteTyping || notifVisible || agentWaiting
                 || (now < volHudUntil) || (now < sippingUntil) || (mood == 3) || (mood == 4) || (mood == 7);
-            long delayMs = (view == 0 && (mood == 6 || mood == 5) && !notifVisible) ? 500L : (activeAnim ? 66L : 250L);
+            long delayMs = rotating
+                ? 33L
+                : ((view == 0 && (mood == 6 || mood == 5) && !notifVisible) ? 500L : (activeAnim ? 66L : 250L));
             handler.postDelayed(this, delayMs);
         }
     };
@@ -239,6 +253,14 @@ public class BuddyView extends View {
         if (react) this.startledUntil = now + 2600;
     }
 
+    public void setTargetRotation(int deg) {
+        int snapped = ((deg % 360) + 360) % 360;
+        if (Math.abs(targetAngle - snapped) > 0.5f) {
+            targetAngle = snapped;
+            invalidate();
+        }
+    }
+
     public void onShake() {
         long now = System.currentTimeMillis();
         annoyedUntil = now + 3400;
@@ -269,6 +291,14 @@ public class BuddyView extends View {
         int s = dstRect.width();
         if (s <= 0) return;
 
+        float cx = getWidth() * 0.5f;
+        float cy = getHeight() * 0.5f;
+
+        c.save();
+        if (displayAngle != 0f) {
+            c.rotate(displayAngle, cx, cy);
+        }
+
         c.save();
         c.translate(orbX, orbY);
 
@@ -280,9 +310,10 @@ public class BuddyView extends View {
 
         c.restore();
 
-        // Subtle AMOLED edge vignette + bottom page pips
+        // Subtle AMOLED edge vignette + rotated bottom page pips
         c.drawRect(dstRect, vigPaint);
         drawPips(c, s);
+        c.restore();
     }
 
     private void drawDeskView(Canvas c, int s) {
@@ -531,24 +562,40 @@ public class BuddyView extends View {
         return super.onGenericMotionEvent(ev);
     }
 
+    private void mapTouchToLogical(float rawX, float rawY, float[] out) {
+        float cx = getWidth() * 0.5f;
+        float cy = getHeight() * 0.5f;
+        double rad = Math.toRadians(targetAngle);
+        float cos = (float) Math.cos(rad);
+        float sin = (float) Math.sin(rad);
+        float dx = rawX - cx;
+        float dy = rawY - cy;
+        out[0] = cx + dx * cos + dy * sin;
+        out[1] = cy - dx * sin + dy * cos;
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         int act = e.getActionMasked();
         int s = dstRect.width();
         if (s <= 0) return true;
 
+        mapTouchToLogical(e.getX(), e.getY(), touchPt);
+        float lx = touchPt[0];
+        float ly = touchPt[1];
+
         if (act == MotionEvent.ACTION_DOWN) {
             isDown = true;
             didHold = false;
             dragDist = 0f;
-            downX = e.getX();
-            downY = e.getY();
+            downX = lx;
+            downY = ly;
             handler.removeCallbacks(holdRunnable);
             if (view == 0) handler.postDelayed(holdRunnable, 580);
             return true;
         }
         if (act == MotionEvent.ACTION_MOVE) {
-            dragDist += Math.hypot(e.getX() - downX, e.getY() - downY);
+            dragDist = Math.max(dragDist, (float) Math.hypot(lx - downX, ly - downY));
             return true;
         }
         if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
@@ -558,14 +605,14 @@ public class BuddyView extends View {
                 actions.stopVoiceListen();
                 return true;
             }
-            float dx = e.getX() - downX;
+            float dx = lx - downX;
             if (Math.abs(dx) > s * 0.14f) {
                 actions.vibrate("soft");
                 view = dx < 0 ? 1 : 0;
                 return true;
             }
-            float nx = (e.getX() - dstRect.left) / s;
-            float ny = (e.getY() - dstRect.top) / s;
+            float nx = (lx - dstRect.left) / s;
+            float ny = (ly - dstRect.top) / s;
             if (view == 0) handleDeskTap(nx, ny);
             else handleTimerTap(nx, ny);
             return true;

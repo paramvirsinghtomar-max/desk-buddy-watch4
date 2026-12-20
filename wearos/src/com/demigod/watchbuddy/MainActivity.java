@@ -44,7 +44,7 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * DEMI-GOD Desk Buddy â€” 100% Native Zero-WebView Wear OS AMOLED Companion for Galaxy Watch 4.
+ * DEMI-GOD Desk Buddy — 100% Native Zero-WebView Wear OS AMOLED Companion for Galaxy Watch 4.
  * Runs ice-cold directly on Android Canvas/Bitmap (Wear OS does not ship Android System WebView!),
  * syncing live with DEMI-GOD homelab (/api/watch_buddy + 250ms /api/buddy/typing),
  * real Watch 4 notifications (BuddyNotificationService), haptics, brightness, mic, TTS, and IMU shake!
@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class MainActivity extends Activity
         implements SensorEventListener, BuddyNotificationService.Listener, BuddyView.Actions {
 
-    private static final String BASE_PRIMARY = "http://YOUR_PC_LAN_IP:7000";
+    private static final String BASE_PRIMARY = "http://YOUR_PC_IP:7000";
     private static final String BASE_FALLBACK = "http://YOUR_TAILSCALE_IP:7000";
     private static final int REQ_MIC = 101;
     private static final int SAMPLE_RATE = 16000;
@@ -63,7 +63,13 @@ public class MainActivity extends Activity
     private boolean ttsReady = false;
     private SensorManager sensorManager;
     private Sensor accelSensor;
+    private Sensor gravitySensor;
     private long lastShakeAt = 0;
+    private float gravX = 0f, gravY = 9.8f, gravZ = 0f;
+    private boolean gravInit = false;
+    private int currentOrientDeg = 0;
+    private int pendingOrientDeg = 0;
+    private long pendingOrientSince = 0;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger netGen = new AtomicInteger(0);
@@ -108,6 +114,7 @@ public class MainActivity extends Activity
         sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         if (sensorManager != null) {
             accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
         }
 
         tts = new TextToSpeech(this, status -> {
@@ -175,8 +182,13 @@ public class MainActivity extends Activity
             updatePowerState(sticky);
         } catch (Exception ignored) {}
         BuddyNotificationService.setListener(this);
-        if (sensorManager != null && accelSensor != null) {
-            sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_NORMAL);
+        if (sensorManager != null) {
+            if (accelSensor != null) {
+                sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_NORMAL);
+            }
+            if (gravitySensor != null) {
+                sensorManager.registerListener(this, gravitySensor, SensorManager.SENSOR_DELAY_UI);
+            }
         }
         running = true;
         buddyView.startLoop();
@@ -210,7 +222,7 @@ public class MainActivity extends Activity
         super.onDestroy();
     }
 
-    // â”€â”€ Real Watch 4 Notifications -> Behind-Head Depth Card! â”€â”€
+    // ── Real Watch 4 Notifications -> Behind-Head Depth Card! ──
     @Override
     public void onNotification(String app, String title, String text) {
         String cleanApp = (app != null && !app.isEmpty()) ? app.toUpperCase(Locale.US) : "MSG";
@@ -234,7 +246,7 @@ public class MainActivity extends Activity
         return 0xFF38BDF8;
     }
 
-    // â”€â”€ Adaptive Background Network Sync Threads (Zero zombie threads, low-power sleep/battery!) â”€â”€
+    // ── Adaptive Background Network Sync Threads (Zero zombie threads, low-power sleep/battery!) ──
     private void startNetworkThreads() {
         final int myGen = netGen.incrementAndGet();
         pollThread = new Thread(() -> {
@@ -342,14 +354,14 @@ public class MainActivity extends Activity
             float bright = (float) j.optDouble("brightness", 0.74);
 
             JSONObject tel = j.optJSONObject("telemetry");
-            String rigSummary = "CPU -- Â· GPU --";
+            String rigSummary = "CPU -- · GPU --";
             boolean rigHot = false;
             if (tel != null) {
                 int cpu = (int) Math.round(tel.optDouble("cpu", 0));
-                String gpu = tel.isNull("gpu_temp") ? "--" : (Math.round(tel.optDouble("gpu_temp")) + "Â°C");
+                String gpu = tel.isNull("gpu_temp") ? "--" : (Math.round(tel.optDouble("gpu_temp")) + "°C");
                 rigHot = !tel.isNull("gpu_temp") && tel.optDouble("gpu_temp") >= 78.0;
                 String svc = tel.optString("svc", "21/21");
-                rigSummary = "CPU " + cpu + "% Â· GPU " + gpu + " Â· " + svc;
+                rigSummary = "CPU " + cpu + "% · GPU " + gpu + " · " + svc;
             }
 
             int evId = j.optInt("event_id", 0);
@@ -462,10 +474,19 @@ public class MainActivity extends Activity
         try { return Color.parseColor(hex); } catch (Exception e) { return fallback; }
     }
 
-    // â”€â”€ Shake-to-Dizzy IMU â”€â”€
+    // ── Gyro-Fused 4-Way Auto-Orientation + Shake-to-Dizzy IMU ──
     @Override
     public void onSensorChanged(SensorEvent event) {
-        if (event.sensor.getType() != Sensor.TYPE_ACCELEROMETER) return;
+        int type = event.sensor.getType();
+        if (type == Sensor.TYPE_GRAVITY) {
+            gravX = event.values[0];
+            gravY = event.values[1];
+            gravZ = event.values[2];
+            gravInit = true;
+            updateAutoOrientation(gravX, gravY);
+            return;
+        }
+        if (type != Sensor.TYPE_ACCELEROMETER) return;
         float x = event.values[0], y = event.values[1], z = event.values[2];
         double mag = Math.sqrt(x * x + y * y + z * z) - SensorManager.GRAVITY_EARTH;
         long now = System.currentTimeMillis();
@@ -473,12 +494,59 @@ public class MainActivity extends Activity
             lastShakeAt = now;
             mainHandler.post(() -> buddyView.onShake());
         }
+        // Fallback low-pass gravity filter if hardware gyro-fused TYPE_GRAVITY is unavailable
+        if (gravitySensor == null) {
+            if (!gravInit) {
+                gravX = x; gravY = y; gravZ = z;
+                gravInit = true;
+            } else {
+                final float a = 0.82f;
+                gravX = a * gravX + (1f - a) * x;
+                gravY = a * gravY + (1f - a) * y;
+                gravZ = a * gravZ + (1f - a) * z;
+            }
+            updateAutoOrientation(gravX, gravY);
+        }
+    }
+
+    private void updateAutoOrientation(float gx, float gy) {
+        // Hold current orientation when watch lies nearly flat on a desk
+        if (Math.hypot(gx, gy) < 4.2) {
+            pendingOrientDeg = currentOrientDeg;
+            pendingOrientSince = 0;
+            return;
+        }
+        double deg = Math.toDegrees(Math.atan2(gx, gy));
+        if (deg < 0.0) deg += 360.0;
+
+        // 34-degree diagonal hysteresis deadzone around 45/135/225/315 deg
+        int cand = -1;
+        if (deg <= 28.0 || deg >= 332.0) cand = 0;
+        else if (deg >= 62.0 && deg <= 118.0) cand = 90;
+        else if (deg >= 152.0 && deg <= 208.0) cand = 180;
+        else if (deg >= 242.0 && deg <= 298.0) cand = 270;
+
+        if (cand < 0 || cand == currentOrientDeg) {
+            pendingOrientDeg = currentOrientDeg;
+            pendingOrientSince = 0;
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (cand != pendingOrientDeg) {
+            pendingOrientDeg = cand;
+            pendingOrientSince = now;
+        } else if ((now - pendingOrientSince) >= 350L) {
+            currentOrientDeg = cand;
+            pendingOrientSince = 0;
+            final int applied = cand;
+            mainHandler.post(() -> buddyView.setTargetRotation(applied));
+        }
     }
 
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
-    // â”€â”€ BuddyView.Actions (Haptics, Events, Native Mic + AI Talk) â”€â”€
+    // ── BuddyView.Actions (Haptics, Events, Native Mic + AI Talk) ──
     @Override
     public void vibrate(String pattern) {
         if (vibrator == null || !vibrator.hasVibrator()) return;
@@ -566,7 +634,7 @@ public class MainActivity extends Activity
             }
             byte[] raw = pcm.toByteArray();
             if (raw.length > 1600) {
-                mainHandler.post(() -> buddyView.showNotification("THINKINGâ€¦", "Checking DEMI-GODâ€¦", 0xFF7CE8D8, 12000, false));
+                mainHandler.post(() -> buddyView.showNotification("THINKING…", "Checking DEMI-GOD…", 0xFF7CE8D8, 12000, false));
                 String b64 = Base64.encodeToString(wrapWav(raw, SAMPLE_RATE), Base64.NO_WRAP);
                 String resp = httpPost("/api/buddy/talk", "{\"audio_b64\":\"" + b64 + "\",\"mime\":\"audio/wav\"}", 22000);
                 String reply = "Copy that!";
