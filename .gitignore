@@ -1,0 +1,19 @@
+# Rust build artifacts
+rust/target/
+*.wasm
+
+# Android / APK build artifacts & signing keys
+wearos/build/
+wearos/toolchain/
+wearos/jniLibs/
+*.apk
+*.keystore
+*.idsig
+
+# Python & local secrets
+__pycache__/
+*.pyc
+buddy_ai.json
+buddy_state.json
+.DS_Store
+Thumbs.db

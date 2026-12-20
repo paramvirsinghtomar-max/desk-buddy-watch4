@@ -1,0 +1,15 @@
+[package]
+name = "desk_buddy_rs"
+version = "0.2.0"
+edition = "2021"
+description = "Crisp 128x128 dual-layer AMOLED pixel desk coworker engine compiled to WebAssembly for Samsung Galaxy Watch 4"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
